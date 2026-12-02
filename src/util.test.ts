@@ -35,6 +35,8 @@ test('apiErrorMessage reads the API error shape, then the older ones', () => {
   assert.equal(apiErrorMessage({ message: 'Top' }, 'fb'), 'Top');
   assert.equal(apiErrorMessage(null, 'fb'), 'fb');
   assert.equal(apiErrorMessage({ error: {} }, 'fb'), 'fb');
+  const invalid = { success: false, error: { code: 'VALIDATION_ERROR', message: 'Validation failed', details: [{ message: 'Name is too short', path: ['name'] }] } };
+  assert.equal(apiErrorMessage(invalid, 'fb'), 'Validation failed: Name is too short');
 });
 
 test('buildDeployUrl uses the subdomain in production and the proxy route locally', () => {
@@ -69,7 +71,12 @@ test('parseDotenv reads keys and values the way .env files are written', () => {
     'EMPTY=',
     'URL=postgres://u:p@h/db?x=1',
     'not a pair',
-  ].join('\n');
+    'MY-KEY=skipped',
+    'QUOTED="x" # comment',
+    'ESCAPED="say \\"hi\\""',
+    'MULTI="line one',
+    'line two"',
+  ].join('\r\n');
   assert.deepEqual(parseDotenv(text), [
     ['PLAIN', 'value'],
     ['EXPORTED', '1'],
@@ -80,7 +87,11 @@ test('parseDotenv reads keys and values the way .env files are written', () => {
     ['TRAILING', 'x'],
     ['EMPTY', ''],
     ['URL', 'postgres://u:p@h/db?x=1'],
+    ['QUOTED', 'x'],
+    ['ESCAPED', 'say "hi"'],
+    ['MULTI', 'line one\nline two'],
   ]);
+  assert.throws(() => parseDotenv('A="never closed\nB=1'), /never closed/);
 });
 
 test('projectNameFromRepo takes the repo name and keeps it within 3-50 characters', () => {
