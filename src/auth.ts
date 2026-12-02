@@ -1,16 +1,21 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { readFile, writeFile, rename, mkdir, unlink } from 'node:fs/promises';
-import { apiErrorMessage } from './util.js';
+import { CliError, EXIT, apiErrorMessage } from './util.js';
 
 /** Where `entrify auth login` connects unless --api-url says otherwise. */
 export const PRODUCTION_URL = 'https://entrify.site';
-// ponytail: the platform moved from app.en3.wtf; drop this once that domain is retired.
-const LEGACY_PRODUCTION_URL = 'https://app.en3.wtf';
 
-/** Saved logins keep working after the move: same server, same token, new host. */
-const currentUrl = (url: string): string =>
-  url.replace(/\/$/, '') === LEGACY_PRODUCTION_URL ? PRODUCTION_URL : url;
+/** The host before the move to entrify.site; it no longer answers, so a token must never be sent there. */
+const RETIRED_HOST = 'app.en3.wtf';
+
+function isRetiredUrl(url: string): boolean {
+  try {
+    return new URL(url).hostname === RETIRED_HOST;
+  } catch {
+    return false;
+  }
+}
 
 export interface Credentials {
   token: string;
@@ -40,18 +45,33 @@ export async function readCredentials(): Promise<Credentials | null> {
   // Allow overriding via environment variable (useful in CI). The DROPDEPLOY_* names still work.
   const env = process.env;
   const token = env.ENTRIFY_TOKEN ?? env.DROPDEPLOY_TOKEN;
-  const url = env.ENTRIFY_URL ?? env.DROPDEPLOY_URL;
-  if (token && url) {
+  // `||`, not `??`: a config template often leaves ENTRIFY_URL set to "".
+  const url = env.ENTRIFY_URL || env.DROPDEPLOY_URL || PRODUCTION_URL;
+  if (token) {
+    // Older docs told CI to set DROPDEPLOY_URL to the retired host: say so instead of failing as a network error.
+    if (isRetiredUrl(url)) {
+      throw new CliError(`ENTRIFY_URL or DROPDEPLOY_URL points at ${RETIRED_HOST}, which is retired. Set it to ${PRODUCTION_URL}, or unset it.`, 'USAGE', EXIT.NEEDS_INPUT);
+    }
     return {
       token,
       email: env.ENTRIFY_EMAIL ?? env.DROPDEPLOY_EMAIL ?? 'env',
-      apiUrl: currentUrl(url),
+      apiUrl: url,
     };
   }
+  return readSavedCredentials();
+}
+
+/**
+ * The login saved by `entrify auth login`, ignoring the environment.
+ * `readSavedCredentials()` → `{ token, email: 'you@example.com', apiUrl: 'https://entrify.site' }`, or null when not logged in.
+ */
+export async function readSavedCredentials(): Promise<Credentials | null> {
   try {
     const raw = await readFile(credsPath(), 'utf8');
     const creds = JSON.parse(raw) as Credentials;
-    return { ...creds, apiUrl: currentUrl(creds.apiUrl) };
+    if (typeof creds?.token !== 'string' || !creds.token || typeof creds.apiUrl !== 'string' || !creds.apiUrl) return null;
+    // Saved before the move to entrify.site: that host is gone, so ask for a new login and never send the old token.
+    return isRetiredUrl(creds.apiUrl) ? null : creds;
   } catch {
     return null;
   }
